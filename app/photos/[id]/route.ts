@@ -15,8 +15,9 @@ export async function GET(_request: Request, ctx: RouteContext<"/photos/[id]">) 
   return new Response(Buffer.from(row.photo), {
     headers: {
       "Content-Type": "image/jpeg",
-      // Private to the member's browser; the ?v= in the address changes with each new photo.
-      "Cache-Control": "private, max-age=86400",
+      // Private to the member's browser, and kept only 5 minutes (shared computers at the club).
+      // The ?v= in the address changes with each new photo.
+      "Cache-Control": "private, max-age=300",
       "X-Content-Type-Options": "nosniff",
     },
   });

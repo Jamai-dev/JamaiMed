@@ -88,11 +88,11 @@ export async function confirmEmailChange(_prev: ProfileFormState, formData: Form
     return { error: "Cette adresse est désormais utilisée par un autre compte." };
   }
 
+  const now = Date.now();
   db.prepare("UPDATE users SET email = ? WHERE id = ?").run(change.new_email, change.user_id);
-  db.prepare("UPDATE email_changes SET used_at = ? WHERE user_id = ? AND used_at IS NULL").run(
-    Date.now(),
-    change.user_id,
-  );
+  db.prepare("UPDATE email_changes SET used_at = ? WHERE user_id = ? AND used_at IS NULL").run(now, change.user_id);
+  // Password reset links still pending were sent to the old address: they can no longer be used.
+  db.prepare("UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL").run(now, change.user_id);
   return { message: `Adresse confirmée : vous vous connectez désormais avec ${change.new_email}.` };
 }
 

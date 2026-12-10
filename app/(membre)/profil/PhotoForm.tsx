@@ -3,7 +3,9 @@
 import { useActionState, useState } from "react";
 import { deletePhoto, updatePhoto, type ProfileFormState } from "@/app/actions/profil";
 
-const MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 Mo
+// Only rules out absurd files: the photo is shrunk to ~30 KB before being sent,
+// and the server refuses anything over 200 KB. Phone photos often weigh 3-6 MB.
+const MAX_FILE_BYTES = 15 * 1024 * 1024; // 15 Mo
 const SIZE = 256;
 
 // Shrinks the chosen image to a 256×256 square JPEG in the browser, before sending it.
@@ -31,10 +33,21 @@ async function toSquareJpeg(file: File): Promise<string> {
 }
 
 export function PhotoForm({ hasPhoto }: { hasPhoto: boolean }) {
-  const [saveState, saveAction, saving] = useActionState<ProfileFormState, FormData>(updatePhoto, {});
-  const [deleteState, deleteAction, deleting] = useActionState<ProfileFormState, FormData>(deletePhoto, {});
   const [preview, setPreview] = useState<string>("");
   const [localError, setLocalError] = useState<string>("");
+  const [fileInputKey, setFileInputKey] = useState(0);
+
+  // One state for both buttons: the message shown is always the result of the last action.
+  const [state, formAction, pending] = useActionState<ProfileFormState, FormData>(async (prev, formData) => {
+    setLocalError("");
+    const result = formData.get("intent") === "delete" ? await deletePhoto() : await updatePhoto(prev, formData);
+    if (!result.error) {
+      // Saved or deleted: clear the preview and the chosen file.
+      setPreview("");
+      setFileInputKey((k) => k + 1);
+    }
+    return result;
+  }, {});
 
   async function onFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     setLocalError("");
@@ -42,7 +55,7 @@ export function PhotoForm({ hasPhoto }: { hasPhoto: boolean }) {
     const file = event.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith("image/")) return setLocalError("Choisissez une image (JPEG, PNG…).");
-    if (file.size > MAX_FILE_BYTES) return setLocalError("Image trop lourde : 2 Mo maximum.");
+    if (file.size > MAX_FILE_BYTES) return setLocalError("Image trop lourde : 15 Mo maximum.");
     try {
       setPreview(await toSquareJpeg(file));
     } catch {
@@ -50,15 +63,15 @@ export function PhotoForm({ hasPhoto }: { hasPhoto: boolean }) {
     }
   }
 
-  const state = deleteState.message || deleteState.error ? deleteState : saveState;
   const error = localError || state.error;
 
   return (
-    <form action={saveAction} className="space-y-3">
+    <form action={formAction} className="space-y-3">
       <input type="hidden" name="photo" value={preview} />
       <label className="block">
-        <span className="text-base font-medium text-zinc-800">Choisir une photo (2 Mo maximum)</span>
+        <span className="text-base font-medium text-zinc-800">Choisir une photo</span>
         <input
+          key={fileInputKey}
           type="file"
           accept="image/*"
           onChange={onFileChange}
@@ -72,16 +85,19 @@ export function PhotoForm({ hasPhoto }: { hasPhoto: boolean }) {
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="submit"
-          disabled={!preview || saving}
+          name="intent"
+          value="save"
+          disabled={!preview || pending}
           className="min-h-11 rounded-lg bg-emerald-800 px-4 text-base font-semibold text-white hover:bg-emerald-900 disabled:opacity-60"
         >
-          {saving ? "Enregistrement…" : "Enregistrer la photo"}
+          {pending ? "Patientez…" : "Enregistrer la photo"}
         </button>
         {hasPhoto && (
           <button
             type="submit"
-            formAction={deleteAction}
-            disabled={deleting}
+            name="intent"
+            value="delete"
+            disabled={pending}
             className="min-h-11 rounded-lg border border-zinc-300 bg-white px-4 text-base font-medium text-zinc-800 hover:bg-zinc-100 disabled:opacity-60"
           >
             Supprimer la photo
