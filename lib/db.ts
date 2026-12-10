@@ -20,17 +20,26 @@ const DEMO_PASSWORD = "Demo-Tennis-2026!";
 const DEMO_USERS = [
   {
     email: "salma.bennani@example.com", phone: "+212600000001", first_name: "Salma", last_name: "Bennani",
-    roles: ["administrateur", "joueur"],
+    roles: ["administrateur", "joueur"], license_number: "DEMO-0001", ranking: "15/2",
   },
   {
     email: "youssef.alaoui@example.com", phone: "+212600000002", first_name: "Youssef", last_name: "Alaoui",
-    roles: ["responsable_defis", "joueur"],
+    roles: ["responsable_defis", "joueur"], license_number: "DEMO-0002", ranking: "30",
   },
   {
     email: "nadia.tazi@example.com", phone: "+212600000003", first_name: "Nadia", last_name: "Tazi",
-    roles: ["joueur"],
+    roles: ["joueur"], license_number: "DEMO-0003", ranking: "30/3",
   },
 ];
+
+// US-003: columns added to "users" after it was first created.
+// They are added on start-up to a database that does not have them yet.
+const USER_COLUMNS_US003: Record<string, string> = {
+  license_number: "TEXT",          // n° de licence: changed only by a club official (epic E1)
+  ranking: "TEXT",                 // classement: changed only by a club official (epic E1)
+  photo: "BLOB",                   // profile photo, JPEG 256×256
+  photo_updated_at: "INTEGER",     // timestamp in ms, used to refresh cached images
+};
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS users (
@@ -75,6 +84,15 @@ const SCHEMA = `
     changed_by INTEGER REFERENCES users(id),
     changed_at INTEGER NOT NULL
   );
+
+  -- US-003: pending email changes, confirmed by a one-time link sent to the new address.
+  CREATE TABLE IF NOT EXISTS email_changes (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    new_email TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+  );
 `;
 
 function openDatabase(): DatabaseSync {
@@ -82,6 +100,13 @@ function openDatabase(): DatabaseSync {
   const db = new DatabaseSync(DB_FILE);
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec(SCHEMA);
+
+  const existing = new Set(
+    (db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).map((c) => c.name),
+  );
+  for (const [column, type] of Object.entries(USER_COLUMNS_US003)) {
+    if (!existing.has(column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
+  }
 
   const { count } = db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number };
   if (count === 0) {
@@ -103,6 +128,12 @@ function openDatabase(): DatabaseSync {
       for (const role of u.roles) giveRole.run(role, u.email);
     }
   }
+
+  // Demo licence numbers and rankings (made-up values), only where still empty.
+  const giveLicence = db.prepare(
+    "UPDATE users SET license_number = ?, ranking = ? WHERE email = ? AND license_number IS NULL",
+  );
+  for (const u of DEMO_USERS) giveLicence.run(u.license_number, u.ranking, u.email);
   return db;
 }
 
@@ -123,4 +154,13 @@ export type User = {
   password_hash: string;
   failed_attempts: number;
   locked_until: number | null;
+  license_number: string | null;
+  ranking: string | null;
+  photo_updated_at: number | null; // null when the member has no photo
 };
+
+// Columns of "users" loaded with the session: everything except the photo itself,
+// which is only read when the image is requested.
+export const USER_COLUMNS =
+  "u.id, u.email, u.phone, u.first_name, u.last_name, u.password_hash, u.failed_attempts, " +
+  "u.locked_until, u.license_number, u.ranking, u.photo_updated_at";

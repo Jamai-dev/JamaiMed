@@ -1,8 +1,8 @@
 "use server";
 
-import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { getDb, type User } from "@/lib/db";
+import { getAppUrl, isDev } from "@/lib/app-url";
+import { USER_COLUMNS, getDb, type User } from "@/lib/db";
 import { parseIdentifier, type Identifier } from "@/lib/auth/identifier";
 import {
   MAX_PASSWORD_LENGTH,
@@ -30,7 +30,9 @@ function lockedMessage(minutes: number) {
 
 function findUser(identifier: Identifier): User | undefined {
   const column = identifier.kind === "email" ? "email" : "phone";
-  return getDb().prepare(`SELECT * FROM users WHERE ${column} = ?`).get(identifier.value) as User | undefined;
+  return getDb()
+    .prepare(`SELECT ${USER_COLUMNS} FROM users u WHERE u.${column} = ?`)
+    .get(identifier.value) as User | undefined;
 }
 
 // Connexion par email ou téléphone + mot de passe, avec verrouillage après échecs répétés.
@@ -93,16 +95,12 @@ export async function requestPasswordReset(_prev: FormState, formData: FormData)
       .prepare("INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
       .run(hashToken(token), user.id, Date.now() + RESET_LINK_MINUTES * 60_000);
 
-    // The site address comes from the APP_URL setting, never from the request:
-    // request headers can be forged to send members a link to another site.
-    // In development only, the local address is used when APP_URL is not set.
-    const isDev = process.env.NODE_ENV !== "production";
-    const appUrl = process.env.APP_URL ?? (isDev ? `http://${(await headers()).get("host")}` : undefined);
+    const appUrl = await getAppUrl();
     if (!appUrl) {
       console.error("APP_URL n'est pas défini : impossible de créer le lien de réinitialisation.");
       return result;
     }
-    const link = `${appUrl.replace(/\/$/, "")}/reinitialiser?token=${token}`;
+    const link = `${appUrl}/reinitialiser?token=${token}`;
     console.log(`[Message simulé ${channel} pour ${identifier.value}] ${link}`);
     if (isDev) result.simulatedLink = link;
   }

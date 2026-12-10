@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE } from "@/lib/auth/settings";
 
 // Pages reachable without being signed in.
-const PUBLIC_PATHS = ["/connexion", "/mot-de-passe-oublie", "/reinitialiser"];
+const PUBLIC_PATHS = ["/connexion", "/mot-de-passe-oublie", "/reinitialiser", "/confirmer-email"];
 
 // Quick first check before every page: no session cookie → sign-in page.
 // The real check (valid session, inactivity) is done on the server by getSession().
