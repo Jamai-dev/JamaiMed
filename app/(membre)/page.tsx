@@ -1,7 +1,6 @@
 import { Suspense } from "react";
-import { redirect } from "next/navigation";
-import { getSession } from "@/lib/auth/session";
-import { signOut } from "@/app/actions/auth";
+import { requireUser } from "@/lib/auth/authorization";
+import { ROLE_LABELS } from "@/lib/auth/roles";
 
 // Espace personnel : visible seulement une fois connecté (le proxy renvoie sinon vers /connexion).
 export default function Home() {
@@ -15,25 +14,20 @@ export default function Home() {
         <p className="mt-3 text-base text-zinc-700">
           Vous êtes connecté à votre espace personnel. La réservation des terrains et les défis arrivent bientôt.
         </p>
-        <form action={signOut} className="mt-8">
-          <button
-            type="submit"
-            className="min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-4 text-base font-semibold text-zinc-800 hover:bg-zinc-100"
-          >
-            Se déconnecter
-          </button>
-        </form>
       </div>
     </main>
   );
 }
 
 async function Greeting() {
-  const session = await getSession();
-  if (session.status === "expired") redirect("/connexion?info=inactivite");
-  if (session.status !== "ok") redirect("/connexion");
-
+  const { user, roles } = await requireUser();
   return (
-    <h1 className="mt-2 text-2xl font-bold text-zinc-900">Bonjour, {session.user.first_name} 👋</h1>
+    <>
+      <h1 className="mt-2 text-2xl font-bold text-zinc-900">Bonjour, {user.first_name} 👋</h1>
+      <p className="mt-2 text-sm text-zinc-600">
+        {roles.length > 1 ? "Vos rôles" : "Votre rôle"} :{" "}
+        {roles.length ? roles.map((r) => ROLE_LABELS[r]).join(", ") : "aucun"}
+      </p>
+    </>
   );
 }
