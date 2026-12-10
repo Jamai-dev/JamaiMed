@@ -4,6 +4,10 @@ const nextConfig: NextConfig = {
   /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  experimental: {
+    // Enables forbidden(): a page or action refused to a member without the right role.
+    authInterrupts: true,
+  },
   turbopack: {
     rules: {
       "*.css": {

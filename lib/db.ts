@@ -18,9 +18,18 @@ const DB_FILE = process.env.VERCEL
 // Demo accounts (made-up people). Password for all of them: Demo-Tennis-2026!
 const DEMO_PASSWORD = "Demo-Tennis-2026!";
 const DEMO_USERS = [
-  { email: "salma.bennani@example.com", phone: "+212600000001", first_name: "Salma", last_name: "Bennani" },
-  { email: "youssef.alaoui@example.com", phone: "+212600000002", first_name: "Youssef", last_name: "Alaoui" },
-  { email: "nadia.tazi@example.com", phone: "+212600000003", first_name: "Nadia", last_name: "Tazi" },
+  {
+    email: "salma.bennani@example.com", phone: "+212600000001", first_name: "Salma", last_name: "Bennani",
+    roles: ["administrateur", "joueur"],
+  },
+  {
+    email: "youssef.alaoui@example.com", phone: "+212600000002", first_name: "Youssef", last_name: "Alaoui",
+    roles: ["responsable_defis", "joueur"],
+  },
+  {
+    email: "nadia.tazi@example.com", phone: "+212600000003", first_name: "Nadia", last_name: "Tazi",
+    roles: ["joueur"],
+  },
 ];
 
 const SCHEMA = `
@@ -49,6 +58,23 @@ const SCHEMA = `
     expires_at INTEGER NOT NULL,
     used_at INTEGER
   );
+
+  -- US-002: one row per (member, role), so a member can hold several roles.
+  CREATE TABLE IF NOT EXISTS user_roles (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    PRIMARY KEY (user_id, role)
+  );
+
+  -- US-002: history of every role change (who, what, by whom, when). Rows are only added.
+  CREATE TABLE IF NOT EXISTS role_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('ajout', 'retrait')),
+    changed_by INTEGER REFERENCES users(id),
+    changed_at INTEGER NOT NULL
+  );
 `;
 
 function openDatabase(): DatabaseSync {
@@ -64,6 +90,17 @@ function openDatabase(): DatabaseSync {
     );
     for (const u of DEMO_USERS) {
       insert.run(u.email, u.phone, u.first_name, u.last_name, hashPassword(DEMO_PASSWORD), Date.now());
+    }
+  }
+
+  // Demo roles, given once (also completes a database created before US-002).
+  const { roleCount } = db.prepare("SELECT COUNT(*) AS roleCount FROM user_roles").get() as { roleCount: number };
+  if (roleCount === 0) {
+    const giveRole = db.prepare(
+      "INSERT OR IGNORE INTO user_roles (user_id, role) SELECT id, ? FROM users WHERE email = ?",
+    );
+    for (const u of DEMO_USERS) {
+      for (const role of u.roles) giveRole.run(role, u.email);
     }
   }
   return db;
