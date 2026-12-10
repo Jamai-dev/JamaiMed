@@ -2,7 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { connection } from "next/server";
-import { USER_COLUMNS, getDb, type User } from "@/lib/db";
+import { USER_COLUMNS, get, run, type User } from "@/lib/db";
 import { hashToken, newToken } from "./password";
 import { INACTIVITY_MINUTES, SESSION_COOKIE } from "./settings";
 
@@ -16,9 +16,12 @@ export type SessionCheck =
 export async function createSession(userId: number): Promise<void> {
   const token = newToken();
   const now = Date.now();
-  getDb()
-    .prepare("INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at) VALUES (?, ?, ?, ?)")
-    .run(hashToken(token), userId, now, now);
+  await run("INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at) VALUES (?, ?, ?, ?)", [
+    hashToken(token),
+    userId,
+    now,
+    now,
+  ]);
 
   (await cookies()).set(SESSION_COOKIE, token, {
     httpOnly: true,
@@ -40,22 +43,20 @@ export const getSession = cache(async (): Promise<SessionCheck> => {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) return { status: "none" };
 
-  const db = getDb();
   const tokenHash = hashToken(token);
-  const row = db
-    .prepare(
-      `SELECT s.last_seen_at, ${USER_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
-    )
-    .get(tokenHash) as (User & { last_seen_at: number }) | undefined;
+  const row = await get<User & { last_seen_at: number }>(
+    `SELECT s.last_seen_at, ${USER_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
+    [tokenHash],
+  );
   if (!row) return { status: "none" };
 
   const now = Date.now();
   if (now - row.last_seen_at > INACTIVITY_MINUTES * 60_000) {
-    db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+    await run("DELETE FROM sessions WHERE token_hash = ?", [tokenHash]);
     return { status: "expired" };
   }
 
-  db.prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?").run(now, tokenHash);
+  await run("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?", [now, tokenHash]);
   const { last_seen_at: _lastSeen, ...user } = row;
   void _lastSeen;
   return { status: "ok", user };
@@ -65,6 +66,6 @@ export const getSession = cache(async (): Promise<SessionCheck> => {
 export async function destroySession(): Promise<void> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value;
-  if (token) getDb().prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
+  if (token) await run("DELETE FROM sessions WHERE token_hash = ?", [hashToken(token)]);
   cookieStore.delete(SESSION_COOKIE);
 }

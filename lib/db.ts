@@ -1,19 +1,16 @@
 import "server-only";
 import { mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { createClient, type Client, type InValue, type ResultSet, type Transaction } from "@libsql/client";
 import { hashPassword } from "./auth/password";
 
-// SQLite database, created automatically with demo accounts the first time it is opened.
-// - Locally: data/club.db (not committed), kept between restarts.
-// - On Vercel: the project folder is read-only, so the file goes to the temporary folder.
-//   It is a demo only: the file is lost when the server restarts (demo accounts come back),
-//   and each Vercel server instance has its own copy.
+// The club's database (SQLite language).
+// - Online (Vercel) and whenever TURSO_DATABASE_URL is set: the hosted Turso database,
+//   shared by every server and kept between restarts.
+// - Locally without Turso settings: the file data/club.db (not committed).
+// Tables are created automatically, with demo accounts, when the database is empty.
 
-const DB_FILE = process.env.VERCEL
-  ? path.join(tmpdir(), "club.db")
-  : path.join(process.cwd(), "data", "club.db");
+const LOCAL_DIR = path.join(process.cwd(), "data");
 
 // Demo accounts (made-up people). Password for all of them: Demo-Tennis-2026!
 const DEMO_PASSWORD = "Demo-Tennis-2026!";
@@ -95,54 +92,128 @@ const SCHEMA = `
   );
 `;
 
-function openDatabase(): DatabaseSync {
-  mkdirSync(path.dirname(DB_FILE), { recursive: true });
-  const db = new DatabaseSync(DB_FILE);
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec(SCHEMA);
+function connect(): Client {
+  const url = process.env.TURSO_DATABASE_URL;
+  if (url) return createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN });
+  if (process.env.VERCEL) {
+    throw new Error("TURSO_DATABASE_URL manque : ajoutez les réglages Turso dans Vercel (voir .env.example).");
+  }
+  mkdirSync(LOCAL_DIR, { recursive: true });
+  return createClient({ url: "file:data/club.db" });
+}
 
-  const existing = new Set(
-    (db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).map((c) => c.name),
-  );
+// Creates missing tables and columns, then the demo data if the database is empty.
+// Several servers may start at the same time: every step can safely run twice.
+async function prepare(client: Client): Promise<void> {
+  await client.executeMultiple(SCHEMA);
+
+  const columns = await client.execute("PRAGMA table_info(users)");
+  const existing = new Set(columns.rows.map((row) => String(row.name)));
   for (const [column, type] of Object.entries(USER_COLUMNS_US003)) {
-    if (!existing.has(column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
+    if (existing.has(column)) continue;
+    try {
+      await client.execute(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
+    } catch (e) {
+      if (!String(e).includes("duplicate column")) throw e; // added by another server meanwhile
+    }
   }
 
-  const { count } = db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number };
-  if (count === 0) {
-    const insert = db.prepare(
-      "INSERT INTO users (email, phone, first_name, last_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  const users = await client.execute("SELECT COUNT(*) AS n FROM users");
+  if (Number(users.rows[0].n) === 0) {
+    const now = Date.now();
+    await client.batch(
+      DEMO_USERS.map((u) => ({
+        sql: `INSERT OR IGNORE INTO users (email, phone, first_name, last_name, password_hash, created_at)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        args: [u.email, u.phone, u.first_name, u.last_name, hashPassword(DEMO_PASSWORD), now],
+      })),
+      "write",
     );
-    for (const u of DEMO_USERS) {
-      insert.run(u.email, u.phone, u.first_name, u.last_name, hashPassword(DEMO_PASSWORD), Date.now());
-    }
   }
 
   // Demo roles, given once (also completes a database created before US-002).
-  const { roleCount } = db.prepare("SELECT COUNT(*) AS roleCount FROM user_roles").get() as { roleCount: number };
-  if (roleCount === 0) {
-    const giveRole = db.prepare(
-      "INSERT OR IGNORE INTO user_roles (user_id, role) SELECT id, ? FROM users WHERE email = ?",
+  const roles = await client.execute("SELECT COUNT(*) AS n FROM user_roles");
+  if (Number(roles.rows[0].n) === 0) {
+    await client.batch(
+      DEMO_USERS.flatMap((u) =>
+        u.roles.map((role) => ({
+          sql: "INSERT OR IGNORE INTO user_roles (user_id, role) SELECT id, ? FROM users WHERE email = ?",
+          args: [role, u.email],
+        })),
+      ),
+      "write",
     );
-    for (const u of DEMO_USERS) {
-      for (const role of u.roles) giveRole.run(role, u.email);
-    }
   }
 
   // Demo licence numbers and rankings (made-up values), only where still empty.
-  const giveLicence = db.prepare(
-    "UPDATE users SET license_number = ?, ranking = ? WHERE email = ? AND license_number IS NULL",
+  await client.batch(
+    DEMO_USERS.map((u) => ({
+      sql: "UPDATE users SET license_number = ?, ranking = ? WHERE email = ? AND license_number IS NULL",
+      args: [u.license_number, u.ranking, u.email],
+    })),
+    "write",
   );
-  for (const u of DEMO_USERS) giveLicence.run(u.license_number, u.ranking, u.email);
-  return db;
 }
 
 // One connection per server process (kept across hot reloads in development).
-const globalForDb = globalThis as unknown as { clubDb?: DatabaseSync };
+const globalForDb = globalThis as unknown as { clubDb?: Promise<Client> };
 
-export function getDb(): DatabaseSync {
-  globalForDb.clubDb ??= openDatabase();
+function getClient(): Promise<Client> {
+  globalForDb.clubDb ??= (async () => {
+    const client = connect();
+    await prepare(client);
+    return client;
+  })().catch((e) => {
+    globalForDb.clubDb = undefined; // try again on the next request
+    throw e;
+  });
   return globalForDb.clubDb;
+}
+
+// ---- Small helpers used everywhere in the app ----
+
+export type Args = InValue[];
+type Executor = Pick<Client, "execute"> | Transaction;
+
+function toObjects<T>(result: ResultSet): T[] {
+  return result.rows.map((row) => Object.fromEntries(result.columns.map((c, i) => [c, row[i]])) as T);
+}
+
+/** All rows of a SELECT. Pass `tx` to run it inside a transaction. */
+export async function all<T>(sql: string, args: Args = [], tx?: Executor): Promise<T[]> {
+  const executor = tx ?? (await getClient());
+  return toObjects<T>(await executor.execute({ sql, args }));
+}
+
+/** The first row of a SELECT, or undefined. */
+export async function get<T>(sql: string, args: Args = [], tx?: Executor): Promise<T | undefined> {
+  return (await all<T>(sql, args, tx))[0];
+}
+
+/** Runs an INSERT, UPDATE or DELETE and returns how many rows it changed. */
+export async function run(sql: string, args: Args = [], tx?: Executor): Promise<number> {
+  const executor = tx ?? (await getClient());
+  return (await executor.execute({ sql, args })).rowsAffected;
+}
+
+/** Runs several statements as one: either all of them are saved, or none. */
+export async function transaction<T>(work: (tx: Transaction) => Promise<T>): Promise<T> {
+  const tx = await (await getClient()).transaction("write");
+  try {
+    const result = await work(tx);
+    await tx.commit();
+    return result;
+  } catch (e) {
+    await tx.rollback();
+    throw e;
+  } finally {
+    tx.close();
+  }
+}
+
+/** True when the database refused a value already used elsewhere (UNIQUE rule). */
+export function isUniqueViolation(error: unknown): boolean {
+  return String(error).includes("UNIQUE constraint failed");
 }
 
 export type User = {

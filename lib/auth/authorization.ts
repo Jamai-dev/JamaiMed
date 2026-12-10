@@ -1,13 +1,14 @@
 import "server-only";
 import { forbidden, redirect } from "next/navigation";
-import { getDb, type User } from "@/lib/db";
+import type { Transaction } from "@libsql/client";
+import { all, type User } from "@/lib/db";
 import { isRole, type Role } from "./roles";
 import { getSession } from "./session";
 
 export type Member = { user: User; roles: Role[] };
 
-export function getUserRoles(userId: number): Role[] {
-  const rows = getDb().prepare("SELECT role FROM user_roles WHERE user_id = ?").all(userId) as { role: string }[];
+export async function getUserRoles(userId: number, tx?: Transaction): Promise<Role[]> {
+  const rows = await all<{ role: string }>("SELECT role FROM user_roles WHERE user_id = ?", [userId], tx);
   return rows.map((r) => r.role).filter(isRole);
 }
 
@@ -16,7 +17,7 @@ export async function requireUser(): Promise<Member> {
   const session = await getSession();
   if (session.status === "expired") redirect("/connexion?info=inactivite");
   if (session.status !== "ok") redirect("/connexion");
-  return { user: session.user, roles: getUserRoles(session.user.id) };
+  return { user: session.user, roles: await getUserRoles(session.user.id) };
 }
 
 // Server-side check, to call at the start of every protected page and action.

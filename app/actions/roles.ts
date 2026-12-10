@@ -1,11 +1,13 @@
 "use server";
 
 import { refresh } from "next/cache";
-import { getDb } from "@/lib/db";
+import { get, run, transaction } from "@/lib/db";
 import { getUserRoles, requireRole } from "@/lib/auth/authorization";
 import { ROLE_LABELS, isRole, type Role } from "@/lib/auth/roles";
 
 export type RolesFormState = { error?: string; message?: string };
+
+const LAST_ADMIN = "Impossible : il doit rester au moins un administrateur.";
 
 // Saves the roles of one member. Administrators only, checked here on the server.
 // Every role added or removed is written to the history with its author and date.
@@ -13,50 +15,53 @@ export async function updateUserRoles(_prev: RolesFormState, formData: FormData)
   const admin = await requireRole("administrateur");
 
   const userId = Number(formData.get("userId"));
-  const db = getDb();
-  const target = db.prepare("SELECT id, first_name, last_name FROM users WHERE id = ?").get(userId) as
-    | { id: number; first_name: string; last_name: string }
-    | undefined;
-  if (!target) return { error: "Membre introuvable." };
-
-  const wanted = new Set(formData.getAll("roles").filter(isRole));
-  const current = new Set(getUserRoles(target.id));
-  const toAdd = [...wanted].filter((r) => !current.has(r));
-  const toRemove = [...current].filter((r) => !wanted.has(r));
-  if (toAdd.length === 0 && toRemove.length === 0) return { message: "Aucun changement." };
-
-  if (toRemove.includes("administrateur")) {
-    const { admins } = db
-      .prepare("SELECT COUNT(*) AS admins FROM user_roles WHERE role = 'administrateur'")
-      .get() as { admins: number };
-    if (admins <= 1) {
-      return { error: "Impossible : il doit rester au moins un administrateur." };
-    }
-  }
-
-  const now = Date.now();
-  const addRole = db.prepare("INSERT OR IGNORE INTO user_roles (user_id, role) VALUES (?, ?)");
-  const removeRole = db.prepare("DELETE FROM user_roles WHERE user_id = ? AND role = ?");
-  const logChange = db.prepare(
-    "INSERT INTO role_changes (user_id, role, action, changed_by, changed_at) VALUES (?, ?, ?, ?, ?)",
+  const target = await get<{ id: number; first_name: string; last_name: string }>(
+    "SELECT id, first_name, last_name FROM users WHERE id = ?",
+    [userId],
   );
+  if (!target) return { error: "Membre introuvable." };
+  const wanted = new Set(formData.getAll("roles").filter(isRole));
 
-  // All changes are saved together, or none if something fails.
-  db.exec("BEGIN");
-  try {
+  // Read, check and write inside one write transaction: two administrators saving at the
+  // same time cannot both remove the last administrator role.
+  const outcome = await transaction(async (tx) => {
+    const current = new Set(await getUserRoles(target.id, tx));
+    const toAdd = [...wanted].filter((r) => !current.has(r));
+    const toRemove = [...current].filter((r) => !wanted.has(r));
+    if (toAdd.length === 0 && toRemove.length === 0) return { toAdd, toRemove };
+
+    if (toRemove.includes("administrateur")) {
+      const row = await get<{ admins: number }>(
+        "SELECT COUNT(*) AS admins FROM user_roles WHERE role = 'administrateur'",
+        [],
+        tx,
+      );
+      if (!row || row.admins <= 1) return { error: LAST_ADMIN };
+    }
+
+    const now = Date.now();
     for (const role of toAdd) {
-      addRole.run(target.id, role);
-      logChange.run(target.id, role, "ajout", admin.user.id, now);
+      await run("INSERT OR IGNORE INTO user_roles (user_id, role) VALUES (?, ?)", [target.id, role], tx);
+      await run(
+        "INSERT INTO role_changes (user_id, role, action, changed_by, changed_at) VALUES (?, ?, 'ajout', ?, ?)",
+        [target.id, role, admin.user.id, now],
+        tx,
+      );
     }
     for (const role of toRemove) {
-      removeRole.run(target.id, role);
-      logChange.run(target.id, role, "retrait", admin.user.id, now);
+      await run("DELETE FROM user_roles WHERE user_id = ? AND role = ?", [target.id, role], tx);
+      await run(
+        "INSERT INTO role_changes (user_id, role, action, changed_by, changed_at) VALUES (?, ?, 'retrait', ?, ?)",
+        [target.id, role, admin.user.id, now],
+        tx,
+      );
     }
-    db.exec("COMMIT");
-  } catch (e) {
-    db.exec("ROLLBACK");
-    throw e;
-  }
+    return { toAdd, toRemove };
+  });
+
+  if ("error" in outcome) return { error: outcome.error };
+  const { toAdd, toRemove } = outcome;
+  if (toAdd.length === 0 && toRemove.length === 0) return { message: "Aucun changement." };
 
   refresh();
   const describe = (roles: Role[]) => roles.map((r) => ROLE_LABELS[r]).join(", ");

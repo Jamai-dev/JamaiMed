@@ -27,7 +27,7 @@ const cardTitle = "text-lg font-semibold text-zinc-900";
 
 async function ProfileContent() {
   const { user } = await requireUser();
-  const pendingEmail = getPendingEmail(user.id);
+  const pendingEmail = await getPendingEmail(user.id);
 
   return (
     <>
