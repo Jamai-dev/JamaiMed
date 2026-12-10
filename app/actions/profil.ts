@@ -2,7 +2,7 @@
 
 import { refresh } from "next/cache";
 import { getAppUrl, isDev } from "@/lib/app-url";
-import { getDb } from "@/lib/db";
+import { get, isUniqueViolation, run, transaction } from "@/lib/db";
 import { requireUser } from "@/lib/auth/authorization";
 import { normalizePhone, parseIdentifier } from "@/lib/auth/identifier";
 import { hashToken, newToken } from "@/lib/auth/password";
@@ -16,6 +16,9 @@ export type ProfileFormState = { error?: string; message?: string; simulatedLink
 const EMAIL_LINK_HOURS = 24;
 const MAX_PHOTO_BYTES = 200_000; // after resizing in the browser to 256×256, a JPEG is ~20-40 KB
 
+// Raised inside a transaction to cancel it when the new email address is already taken.
+class EmailTaken extends Error {}
+
 export async function updatePhone(_prev: ProfileFormState, formData: FormData): Promise<ProfileFormState> {
   const { user } = await requireUser();
   const raw = String(formData.get("phone") ?? "").slice(0, 40).trim();
@@ -24,12 +27,17 @@ export async function updatePhone(_prev: ProfileFormState, formData: FormData): 
   if (raw && !phone) return { error: "Numéro invalide. Exemple : 06 12 34 56 78 ou +212 6 12 34 56 78." };
   if (phone === user.phone) return { message: "Aucun changement." };
 
-  const db = getDb();
-  if (phone) {
-    const taken = db.prepare("SELECT 1 FROM users WHERE phone = ? AND id <> ?").get(phone, user.id);
-    if (taken) return { error: "Ce numéro est déjà utilisé par un autre membre." };
+  const PHONE_TAKEN = "Ce numéro est déjà utilisé par un autre membre.";
+  if (phone && (await get("SELECT 1 FROM users WHERE phone = ? AND id <> ?", [phone, user.id]))) {
+    return { error: PHONE_TAKEN };
   }
-  db.prepare("UPDATE users SET phone = ? WHERE id = ?").run(phone, user.id);
+  try {
+    await run("UPDATE users SET phone = ? WHERE id = ?", [phone, user.id]);
+  } catch (e) {
+    // Taken by another member in the meantime: the database itself refuses duplicates.
+    if (isUniqueViolation(e)) return { error: PHONE_TAKEN };
+    throw e;
+  }
   refresh();
   return { message: phone ? "Téléphone enregistré." : "Téléphone supprimé." };
 }
@@ -43,8 +51,7 @@ export async function requestEmailChange(_prev: ProfileFormState, formData: Form
   const newEmail = identifier.value;
   if (newEmail === user.email) return { error: "C'est déjà votre adresse actuelle." };
 
-  const db = getDb();
-  if (db.prepare("SELECT 1 FROM users WHERE email = ?").get(newEmail)) {
+  if (await get("SELECT 1 FROM users WHERE email = ?", [newEmail])) {
     return { error: "Cette adresse est déjà utilisée par un autre compte." };
   }
 
@@ -56,14 +63,15 @@ export async function requestEmailChange(_prev: ProfileFormState, formData: Form
 
   // A new request replaces any earlier link still pending.
   const now = Date.now();
-  db.prepare("UPDATE email_changes SET used_at = ? WHERE user_id = ? AND used_at IS NULL").run(now, user.id);
   const token = newToken();
-  db.prepare("INSERT INTO email_changes (token_hash, user_id, new_email, expires_at) VALUES (?, ?, ?, ?)").run(
-    hashToken(token),
-    user.id,
-    newEmail,
-    now + EMAIL_LINK_HOURS * 3_600_000,
-  );
+  await transaction(async (tx) => {
+    await run("UPDATE email_changes SET used_at = ? WHERE user_id = ? AND used_at IS NULL", [now, user.id], tx);
+    await run(
+      "INSERT INTO email_changes (token_hash, user_id, new_email, expires_at) VALUES (?, ?, ?, ?)",
+      [hashToken(token), user.id, newEmail, now + EMAIL_LINK_HOURS * 3_600_000],
+      tx,
+    );
+  });
 
   const link = `${appUrl}/confirmer-email?token=${token}`;
   console.log(`[Message simulé par email pour ${newEmail}] ${link}`);
@@ -77,23 +85,35 @@ export async function requestEmailChange(_prev: ProfileFormState, formData: Form
 // Opened from the link. Works whether or not the member is signed in: the one-time link is the proof.
 export async function confirmEmailChange(_prev: ProfileFormState, formData: FormData): Promise<ProfileFormState> {
   const tokenHash = hashToken(String(formData.get("token") ?? ""));
-  const db = getDb();
-  const change = db
-    .prepare("SELECT user_id, new_email, expires_at, used_at FROM email_changes WHERE token_hash = ?")
-    .get(tokenHash) as { user_id: number; new_email: string; expires_at: number; used_at: number | null } | undefined;
-  if (!change || change.used_at || change.expires_at < Date.now()) {
-    return { error: "Ce lien a expiré ou a déjà été utilisé. Refaites la demande depuis votre profil." };
-  }
-  if (db.prepare("SELECT 1 FROM users WHERE email = ? AND id <> ?").get(change.new_email, change.user_id)) {
-    return { error: "Cette adresse est désormais utilisée par un autre compte." };
-  }
-
+  const EXPIRED = "Ce lien a expiré ou a déjà été utilisé. Refaites la demande depuis votre profil.";
+  const TAKEN = "Cette adresse est désormais utilisée par un autre compte.";
   const now = Date.now();
-  db.prepare("UPDATE users SET email = ? WHERE id = ?").run(change.new_email, change.user_id);
-  db.prepare("UPDATE email_changes SET used_at = ? WHERE user_id = ? AND used_at IS NULL").run(now, change.user_id);
-  // Password reset links still pending were sent to the old address: they can no longer be used.
-  db.prepare("UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL").run(now, change.user_id);
-  return { message: `Adresse confirmée : vous vous connectez désormais avec ${change.new_email}.` };
+
+  try {
+    const result = await transaction(async (tx) => {
+      // Uses up the link in one operation: if it is sent twice at once, only one succeeds.
+      const change = await get<{ user_id: number; new_email: string }>(
+        `UPDATE email_changes SET used_at = ?
+         WHERE token_hash = ? AND used_at IS NULL AND expires_at >= ?
+         RETURNING user_id, new_email`,
+        [now, tokenHash, now],
+        tx,
+      );
+      if (!change) return { error: EXPIRED };
+      if (await get("SELECT 1 FROM users WHERE email = ? AND id <> ?", [change.new_email, change.user_id], tx)) {
+        throw new EmailTaken(); // cancels the transaction: the link stays usable
+      }
+      await run("UPDATE users SET email = ? WHERE id = ?", [change.new_email, change.user_id], tx);
+      await run("UPDATE email_changes SET used_at = ? WHERE user_id = ? AND used_at IS NULL", [now, change.user_id], tx);
+      // Password reset links still pending were sent to the old address: they can no longer be used.
+      await run("UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL", [now, change.user_id], tx);
+      return { message: `Adresse confirmée : vous vous connectez désormais avec ${change.new_email}.` };
+    });
+    return result;
+  } catch (e) {
+    if (e instanceof EmailTaken || isUniqueViolation(e)) return { error: TAKEN };
+    throw e;
+  }
 }
 
 // The browser sends the photo already resized to 256×256 JPEG, as a "data:" text.
@@ -108,14 +128,14 @@ export async function updatePhoto(_prev: ProfileFormState, formData: FormData): 
   if (!isJpeg) return { error: "Image illisible. Essayez avec une autre photo." };
   if (bytes.length > MAX_PHOTO_BYTES) return { error: "Image trop lourde." };
 
-  getDb().prepare("UPDATE users SET photo = ?, photo_updated_at = ? WHERE id = ?").run(bytes, Date.now(), user.id);
+  await run("UPDATE users SET photo = ?, photo_updated_at = ? WHERE id = ?", [bytes, Date.now(), user.id]);
   refresh();
   return { message: "Photo enregistrée." };
 }
 
 export async function deletePhoto(): Promise<ProfileFormState> {
   const { user } = await requireUser();
-  getDb().prepare("UPDATE users SET photo = NULL, photo_updated_at = NULL WHERE id = ?").run(user.id);
+  await run("UPDATE users SET photo = NULL, photo_updated_at = NULL WHERE id = ?", [user.id]);
   refresh();
   return { message: "Photo supprimée." };
 }
