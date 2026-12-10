@@ -1,14 +1,19 @@
 import "server-only";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { hashPassword } from "./auth/password";
 
-// Local SQLite database, stored in data/club.db (not committed).
-// It is created automatically, with demo accounts, the first time it is opened.
-// Note: Vercel does not keep files between requests, so this database only works locally.
+// SQLite database, created automatically with demo accounts the first time it is opened.
+// - Locally: data/club.db (not committed), kept between restarts.
+// - On Vercel: the project folder is read-only, so the file goes to the temporary folder.
+//   It is a demo only: the file is lost when the server restarts (demo accounts come back),
+//   and each Vercel server instance has its own copy.
 
-const DB_FILE = path.join(process.cwd(), "data", "club.db");
+const DB_FILE = process.env.VERCEL
+  ? path.join(tmpdir(), "club.db")
+  : path.join(process.cwd(), "data", "club.db");
 
 // Demo accounts (made-up people). Password for all of them: Demo-Tennis-2026!
 const DEMO_PASSWORD = "Demo-Tennis-2026!";
