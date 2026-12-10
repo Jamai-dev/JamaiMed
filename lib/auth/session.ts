@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { connection } from "next/server";
 import { getDb, type User } from "@/lib/db";
@@ -30,7 +31,10 @@ export async function createSession(userId: number): Promise<void> {
 
 // Returns the signed-in user. The session ends on the server after
 // INACTIVITY_MINUTES without any request, whatever the browser does.
-export async function getSession(): Promise<SessionCheck> {
+// Wrapped in cache(): within one page render, the menu and the page share a single check.
+// Otherwise the first check would end an expired session and the second one would no longer
+// see it, losing the "signed out after inactivity" message.
+export const getSession = cache(async (): Promise<SessionCheck> => {
   // Database read + current time: must run on each request, never at build/prefetch time.
   await connection();
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
@@ -55,7 +59,7 @@ export async function getSession(): Promise<SessionCheck> {
   const { last_seen_at: _lastSeen, ...user } = row;
   void _lastSeen;
   return { status: "ok", user };
-}
+});
 
 // Ends the current session (database row and cookie). Server Action only.
 export async function destroySession(): Promise<void> {

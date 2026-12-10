@@ -30,7 +30,12 @@ type ChangeRow = {
   author: string | null;
 };
 
-const dateFormat = new Intl.DateTimeFormat("fr-FR", { dateStyle: "short", timeStyle: "short" });
+// Dates are written on the server (UTC on Vercel): always show them in the club's time zone.
+const dateFormat = new Intl.DateTimeFormat("fr-FR", {
+  dateStyle: "short",
+  timeStyle: "short",
+  timeZone: "Africa/Casablanca",
+});
 
 async function UsersAndHistory() {
   await requireRole("administrateur");

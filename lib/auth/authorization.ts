@@ -20,8 +20,9 @@ export async function requireUser(): Promise<Member> {
 }
 
 // Server-side check, to call at the start of every protected page and action.
-// A member without one of the allowed roles gets "Accès refusé" (HTTP 403):
-// hiding a menu is not enough, the server itself refuses.
+// A member without one of the allowed roles gets the "Accès refusé" screen and no data:
+// hiding a menu is not enough, the server itself refuses. (Inside a <Suspense> the page
+// has already started streaming, so the HTTP status stays 200 instead of 403.)
 export async function requireRole(...allowed: Role[]): Promise<Member> {
   const member = await requireUser();
   if (!member.roles.some((role) => allowed.includes(role))) forbidden();
