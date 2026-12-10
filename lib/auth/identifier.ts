@@ -15,12 +15,18 @@ export function normalizePhone(raw: string): string | null {
   return null;
 }
 
+// Longest valid email address. Checking the length first also protects the
+// server from very long, crafted inputs that would make the checks slow.
+export const MAX_IDENTIFIER_LENGTH = 254;
+
 export function parseIdentifier(raw: string): Identifier | null {
+  if (raw.length > MAX_IDENTIFIER_LENGTH) return null;
   const value = raw.trim();
   if (!value) return null;
   if (value.includes("@")) {
     const email = value.toLowerCase();
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? { kind: "email", value: email } : null;
+    // Domain parts are split on dots without overlap, so the check stays fast on any input.
+    return /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(email) ? { kind: "email", value: email } : null;
   }
   const phone = normalizePhone(value);
   return phone ? { kind: "phone", value: phone } : null;

@@ -16,6 +16,18 @@ export function verifyPassword(password: string, stored: string): boolean {
   return timingSafeEqual(actual, expected);
 }
 
+// Hash of a password nobody knows, created once. When a sign-in names an unknown
+// account, we still check the password against it, so the response takes as long
+// as for a real member and does not reveal who belongs to the club.
+let dummyHash: string | undefined;
+export function verifyAgainstDummy(password: string): void {
+  dummyHash ??= hashPassword(randomBytes(16).toString("hex"));
+  verifyPassword(password, dummyHash);
+}
+
+// Passwords longer than this are refused before hashing.
+export const MAX_PASSWORD_LENGTH = 128;
+
 // Random token for session cookies and reset links, and the hash we store for it.
 export function newToken(): string {
   return randomBytes(32).toString("base64url");

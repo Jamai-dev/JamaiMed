@@ -4,7 +4,14 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getDb, type User } from "@/lib/db";
 import { parseIdentifier, type Identifier } from "@/lib/auth/identifier";
-import { hashPassword, hashToken, newToken, verifyPassword } from "@/lib/auth/password";
+import {
+  MAX_PASSWORD_LENGTH,
+  hashPassword,
+  hashToken,
+  newToken,
+  verifyAgainstDummy,
+  verifyPassword,
+} from "@/lib/auth/password";
 import { createSession, destroySession, getSession } from "@/lib/auth/session";
 import { LOCKOUT_MINUTES, MAX_FAILED_ATTEMPTS, RESET_LINK_MINUTES } from "@/lib/auth/settings";
 
@@ -33,10 +40,15 @@ export async function signIn(_prev: FormState, formData: FormData): Promise<Form
   if (!identifier || !password) {
     return { error: "Saisissez votre email ou téléphone, et votre mot de passe." };
   }
+  if (password.length > MAX_PASSWORD_LENGTH) return { error: WRONG_CREDENTIALS };
 
   const user = findUser(identifier);
-  // Same message whether the account exists or not, to avoid revealing who is a member.
-  if (!user) return { error: WRONG_CREDENTIALS };
+  // Same message and same response time whether the account exists or not,
+  // to avoid revealing who is a member.
+  if (!user) {
+    verifyAgainstDummy(password);
+    return { error: WRONG_CREDENTIALS };
+  }
 
   const db = getDb();
   const now = Date.now();
@@ -81,11 +93,18 @@ export async function requestPasswordReset(_prev: FormState, formData: FormData)
       .prepare("INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
       .run(hashToken(token), user.id, Date.now() + RESET_LINK_MINUTES * 60_000);
 
-    const h = await headers();
-    const origin = h.get("origin") ?? `http://${h.get("host")}`;
-    const link = `${origin}/reinitialiser?token=${token}`;
+    // The site address comes from the APP_URL setting, never from the request:
+    // request headers can be forged to send members a link to another site.
+    // In development only, the local address is used when APP_URL is not set.
+    const isDev = process.env.NODE_ENV !== "production";
+    const appUrl = process.env.APP_URL ?? (isDev ? `http://${(await headers()).get("host")}` : undefined);
+    if (!appUrl) {
+      console.error("APP_URL n'est pas défini : impossible de créer le lien de réinitialisation.");
+      return result;
+    }
+    const link = `${appUrl.replace(/\/$/, "")}/reinitialiser?token=${token}`;
     console.log(`[Message simulé ${channel} pour ${identifier.value}] ${link}`);
-    if (process.env.NODE_ENV !== "production") result.simulatedLink = link;
+    if (isDev) result.simulatedLink = link;
   }
   return result;
 }
@@ -96,6 +115,9 @@ export async function resetPassword(_prev: FormState, formData: FormData): Promi
   const password = String(formData.get("password") ?? "");
   const confirm = String(formData.get("confirm") ?? "");
   if (password.length < 8) return { error: "Le mot de passe doit contenir au moins 8 caractères." };
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return { error: `Le mot de passe doit contenir au plus ${MAX_PASSWORD_LENGTH} caractères.` };
+  }
   if (password !== confirm) return { error: "Les deux mots de passe ne sont pas identiques." };
 
   const db = getDb();
@@ -111,7 +133,11 @@ export async function resetPassword(_prev: FormState, formData: FormData): Promi
     hashPassword(password),
     reset.user_id,
   );
-  db.prepare("UPDATE password_resets SET used_at = ? WHERE token_hash = ?").run(Date.now(), tokenHash);
+  // This link, and any other link still pending for the account, can no longer be used.
+  db.prepare("UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL").run(
+    Date.now(),
+    reset.user_id,
+  );
   // Sign the account out everywhere: old sessions must not survive a password change.
   db.prepare("DELETE FROM sessions WHERE user_id = ?").run(reset.user_id);
   redirect("/connexion?info=mot-de-passe-modifie");
