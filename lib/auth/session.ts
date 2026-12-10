@@ -2,7 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { connection } from "next/server";
-import { getDb, type User } from "@/lib/db";
+import { USER_COLUMNS, getDb, type User } from "@/lib/db";
 import { hashToken, newToken } from "./password";
 import { INACTIVITY_MINUTES, SESSION_COOKIE } from "./settings";
 
@@ -44,7 +44,7 @@ export const getSession = cache(async (): Promise<SessionCheck> => {
   const tokenHash = hashToken(token);
   const row = db
     .prepare(
-      `SELECT s.last_seen_at, u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
+      `SELECT s.last_seen_at, ${USER_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
     )
     .get(tokenHash) as (User & { last_seen_at: number }) | undefined;
   if (!row) return { status: "none" };

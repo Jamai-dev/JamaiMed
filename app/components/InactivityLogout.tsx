@@ -8,7 +8,7 @@ const LIMIT_MS = Number(process.env.NEXT_PUBLIC_INACTIVITY_MINUTES ?? 30) * 60_0
 const STORAGE_KEY = "club:last-activity";
 const PING_EVERY_MS = 60_000;
 // Pages without a session: the timer is reset there instead of checked.
-const PUBLIC_PATHS = ["/connexion", "/mot-de-passe-oublie", "/reinitialiser"];
+const PUBLIC_PATHS = ["/connexion", "/mot-de-passe-oublie", "/reinitialiser", "/confirmer-email"];
 const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "scroll", "touchstart"] as const;
 
 // Signs the member out after 30 minutes without any click, key press or scroll.

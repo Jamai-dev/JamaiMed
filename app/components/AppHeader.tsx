@@ -2,6 +2,7 @@ import Link from "next/link";
 import { signOut } from "@/app/actions/auth";
 import { requireUser } from "@/lib/auth/authorization";
 import type { Role } from "@/lib/auth/roles";
+import { Avatar } from "./Avatar";
 
 // Menu links, each with the roles allowed to see it. The server refuses these
 // pages to other members anyway: hiding a link is only for comfort.
@@ -28,7 +29,13 @@ export async function AppHeader() {
             </Link>
           ))}
         </nav>
-        <span className="text-sm text-zinc-600">{user.first_name}</span>
+        <Link
+          href="/profil"
+          className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-medium text-zinc-800 hover:bg-zinc-100"
+        >
+          <Avatar user={user} size={32} />
+          Mon profil
+        </Link>
         <form action={signOut}>
           <button
             type="submit"
